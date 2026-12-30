@@ -27,5 +27,6 @@
               name="Audit Logs"
               parent="menu_oddo_mcp_root"
               action="action_oddo_mcp_audit_log"
+              groups="oddo_mcp_center.group_oddo_mcp_manager"
               sequence="40"/>
 </odoo>

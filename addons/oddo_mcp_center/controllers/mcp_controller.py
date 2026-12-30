@@ -4,14 +4,17 @@ import json
 import logging
 import time
 
-from odoo import fields, http
+from odoo import SUPERUSER_ID, fields, http
 from odoo.http import Response, request
 
 from . import mcp_protocol
 
 _logger = logging.getLogger(__name__)
 
-SERVER_VERSION = '18.0.1.0.0'
+SERVER_VERSION = '18.0.1.1.0'
+MAX_BODY_BYTES = 1024 * 1024
+MAX_BATCH_MESSAGES = 20
+MAX_DENIED_LOGS_PER_MINUTE = 30
 
 
 class OddoMcpController(http.Controller):
@@ -81,26 +84,38 @@ class OddoMcpController(http.Controller):
         error_message='',
     ):
         try:
-            request.env['oddo.mcp.audit.log'].sudo().create({
-                'agent_id': agent.id if agent else False,
-                'agent_slug': slug or (agent.slug if agent else ''),
-                'company_id': agent.company_id.id if agent else request.env.company.id,
-                'method': method,
-                'tool_name': tool_name,
-                'status': status,
-                'protocol_version': protocol_version,
-                'client_name': client_name,
-                'remote_ip': self._get_remote_ip(),
-                'duration_ms': duration_ms,
-                'request_params': (request_params or '')[:4000],
-                'response_summary': (response_summary or '')[:4000],
-                'error_message': (error_message or '')[:2000],
-            })
+            AuditLog = request.env['oddo.mcp.audit.log'].sudo()
+            if status == 'denied' and agent:
+                # Anonymous callers must not be able to fill the database.
+                recent = AuditLog.search_count([
+                    ('agent_id', '=', agent.id),
+                    ('status', '=', 'denied'),
+                    ('create_date', '>=', fields.Datetime.now() - datetime.timedelta(minutes=1)),
+                ], limit=MAX_DENIED_LOGS_PER_MINUTE)
+                if recent >= MAX_DENIED_LOGS_PER_MINUTE:
+                    return
+            with request.env.cr.savepoint():
+                AuditLog.create({
+                    'agent_id': agent.id if agent else False,
+                    'agent_slug': slug or (agent.slug if agent else ''),
+                    'company_id': agent.company_id.id if agent else request.env.company.id,
+                    'method': str(method or '')[:200],
+                    'tool_name': str(tool_name or '')[:200],
+                    'status': status,
+                    'protocol_version': protocol_version,
+                    'client_name': client_name[:200],
+                    'remote_ip': self._get_remote_ip()[:64],
+                    'duration_ms': duration_ms,
+                    'request_params': (request_params or '')[:4000],
+                    'response_summary': (response_summary or '')[:4000],
+                    'error_message': (error_message or '')[:2000],
+                })
         except Exception:
             _logger.exception('Failed to write oddo.mcp.audit.log record')
 
     def _find_and_authenticate_agent(self, agent_slug, origin):
-        Agent = request.env['oddo.mcp.agent'].sudo()
+        # Run bookkeeping as OdooBot; ERP access switches to the execution user in _get_erp_env.
+        Agent = request.env(user=SUPERUSER_ID, su=True)['oddo.mcp.agent']
         agent = Agent.search([('slug', '=', agent_slug), ('active', '=', True)], limit=1)
         if not agent:
             return None, (404, mcp_protocol.jsonrpc_error(None, -32004, f'MCP connection "{agent_slug}" not found or inactive.'))
@@ -155,6 +170,7 @@ class OddoMcpController(http.Controller):
         auth='public',
         methods=['GET'],
         csrf=False,
+        save_session=False,
     )
     def mcp_health(self, agent_slug, **kw):
         agent = request.env['oddo.mcp.agent'].sudo().search(
@@ -167,7 +183,6 @@ class OddoMcpController(http.Controller):
             'status': 'ok',
             'server': f'oddo-mcp-center-{agent.slug}',
             'version': SERVER_VERSION,
-            'provider': agent.provider,
             'transport': 'streamable-http',
             'protocol_versions': list(mcp_protocol.SUPPORTED_PROTOCOL_VERSIONS),
         })
@@ -178,6 +193,7 @@ class OddoMcpController(http.Controller):
         auth='public',
         methods=['POST', 'GET', 'OPTIONS', 'DELETE'],
         csrf=False,
+        save_session=False,
     )
     def mcp_endpoint(self, agent_slug, **kw):
         origin = request.httprequest.headers.get('Origin')
@@ -207,7 +223,13 @@ class OddoMcpController(http.Controller):
         if http_method == 'DELETE':
             return self._json_response({'status': 'closed'}, status=200, origin=origin)
 
+        # Only advertise CORS access to origins a manager configured explicitly.
+        origin = origin if agent.allowed_origins else None
+
         started = time.monotonic()
+        if (request.httprequest.content_length or 0) > MAX_BODY_BYTES:
+            return self._json_response(
+                mcp_protocol.jsonrpc_error(None, -32600, 'Request body too large.'), status=413, origin=origin)
         raw_body = request.httprequest.get_data(as_text=True) or ''
         try:
             payload = json.loads(raw_body)
@@ -228,6 +250,13 @@ class OddoMcpController(http.Controller):
                 origin=origin,
             )
 
+        if len(messages) > MAX_BATCH_MESSAGES:
+            return self._json_response(
+                mcp_protocol.jsonrpc_error(None, -32600, f'Batch too large (max {MAX_BATCH_MESSAGES}).'),
+                status=400,
+                origin=origin,
+            )
+
         responses = []
         final_status = 200
         negotiated_version = request.httprequest.headers.get(
@@ -235,7 +264,10 @@ class OddoMcpController(http.Controller):
             mcp_protocol.DEFAULT_PROTOCOL_VERSION,
         )
 
-        agent.sudo().write({'last_connected_at': fields.Datetime.now()})
+        # At most one write per minute, so parallel calls do not fight over this row.
+        now = fields.Datetime.now()
+        if not agent.last_connected_at or now - agent.last_connected_at > datetime.timedelta(minutes=1):
+            agent.write({'last_connected_at': now})
 
         for msg in messages:
             msg_method = msg.get('method', '') if isinstance(msg, dict) else ''
@@ -256,7 +288,7 @@ class OddoMcpController(http.Controller):
                     allow_collaboration=a.allow_collaboration,
                     allow_write_proposals=a.allow_write_proposals,
                 ),
-                tool_executor=lambda name, args, a=agent: self._execute_tool(a, name, args),
+                tool_executor=lambda name, args, a=agent: self._execute_tool_safely(a, name, args),
             )
             negotiated_version = proto_ver
             duration_ms = int((time.monotonic() - started) * 1000)
@@ -318,7 +350,31 @@ class OddoMcpController(http.Controller):
                 f'Agent "{agent.name}" has no Execution Odoo User assigned. '
                 'Ask an Odoo Manager to configure a dedicated technical user on the MCP connection.'
             )
-        return request.env(user=agent.execution_user_id.id)
+        user = agent.execution_user_id
+        if not user.active:
+            raise PermissionError(f'The Execution Odoo User of "{agent.name}" is archived.')
+        return request.env(user=user.id, su=False, context={
+            'lang': user.lang,
+            'tz': user.tz,
+            'allowed_company_ids': [agent.company_id.id],
+        })
+
+    def _execute_tool_safely(self, agent, tool_name, args):
+        # A failing tool must not leave partial writes or a broken transaction behind.
+        with request.env.cr.savepoint():
+            return self._execute_tool(agent, tool_name, args)
+
+    def _assert_paths_allowed(self, agent, Model, paths):
+        allowed = agent.get_allowed_model_names()
+
+        def lookup(model_name):
+            return {
+                name: getattr(field, 'comodel_name', None)
+                for name, field in Model.env[model_name]._fields.items()
+            }
+
+        for path in paths:
+            mcp_protocol.validate_field_path(path, Model._name, lookup, allowed)
 
     def _assert_model_allowed(self, agent, model_name):
         allowed = agent.get_allowed_model_names()
@@ -331,7 +387,7 @@ class OddoMcpController(http.Controller):
             raise ValueError(f'Odoo model "{model_name}" does not exist.')
 
     def _resolve_task(self, agent, args):
-        Task = request.env['oddo.mcp.task'].sudo()
+        Task = agent.env['oddo.mcp.task']
         task = Task.browse()
         if args.get('task_id'):
             task = Task.search([
@@ -387,6 +443,7 @@ class OddoMcpController(http.Controller):
 
             if tool_name == 'odoo_search_read':
                 domain = mcp_protocol.validate_odoo_domain(args.get('domain'))
+                self._assert_paths_allowed(agent, Model, [leaf[0] for leaf in domain if not isinstance(leaf, str)])
                 limit = min(max(int(args.get('limit') or 20), 1), agent.max_records_per_query)
                 offset = max(int(args.get('offset') or 0), 0)
                 order = str(args.get('order') or '').strip() or None
@@ -419,6 +476,13 @@ class OddoMcpController(http.Controller):
                 domain = mcp_protocol.validate_odoo_domain(args.get('domain'))
                 agg_fields = [str(f) for f in (args.get('fields') or [])]
                 groupby = [str(g) for g in (args.get('groupby') or [])]
+                if any('(' in f for f in agg_fields):
+                    raise ValueError('Use the "field:aggregate" syntax for fields.')
+                self._assert_paths_allowed(agent, Model, (
+                    [leaf[0] for leaf in domain if not isinstance(leaf, str)]
+                    + [f.split(':')[0] for f in agg_fields if f != '__count']
+                    + [g.split(':')[0] for g in groupby]
+                ))
                 limit = min(max(int(args.get('limit') or 50), 1), agent.max_records_per_query)
                 groups = Model.read_group(
                     domain=domain,
@@ -445,7 +509,7 @@ class OddoMcpController(http.Controller):
                 raise PermissionError(f'Collaboration tools are disabled for "{agent.slug}".')
 
             if tool_name == 'mcp_list_agents':
-                agents = request.env['oddo.mcp.agent'].sudo().search([
+                agents = agent.env['oddo.mcp.agent'].search([
                     ('active', '=', True),
                     ('company_id', '=', agent.company_id.id),
                 ])
@@ -471,7 +535,7 @@ class OddoMcpController(http.Controller):
                 if args.get('assigned_to_me'):
                     domain.extend(['|', ('current_agent_id', '=', agent.id), ('assigned_agent_ids', 'in', [agent.id])])
                 limit = min(max(int(args.get('limit') or 20), 1), 100)
-                tasks = request.env['oddo.mcp.task'].sudo().search(domain, limit=limit)
+                tasks = agent.env['oddo.mcp.task'].search(domain, limit=limit)
                 return mcp_protocol.tool_text_result({
                     'count': len(tasks),
                     'tasks': [
@@ -496,7 +560,7 @@ class OddoMcpController(http.Controller):
 
             if tool_name == 'mcp_create_task':
                 slugs = args.get('assigned_agents') or [agent.slug]
-                assigned = request.env['oddo.mcp.agent'].sudo().search([
+                assigned = agent.env['oddo.mcp.agent'].search([
                     ('slug', 'in', [str(s).strip().lower() for s in slugs]),
                     ('company_id', '=', agent.company_id.id),
                 ])
@@ -505,7 +569,7 @@ class OddoMcpController(http.Controller):
                 ctx_obj = args.get('shared_context') or {}
                 if not isinstance(ctx_obj, dict):
                     raise ValueError('shared_context must be a JSON object.')
-                task = request.env['oddo.mcp.task'].sudo().create({
+                task = agent.env['oddo.mcp.task'].create({
                     'name': str(args['name']).strip(),
                     'brief': str(args['brief']).strip(),
                     'shared_context_json': mcp_protocol.dumps_json(ctx_obj),
@@ -513,11 +577,7 @@ class OddoMcpController(http.Controller):
                     'source_model': args.get('source_model') or False,
                     'source_res_id': int(args.get('source_res_id') or 0),
                     'company_id': agent.company_id.id,
-                    'owner_id': (
-                        agent.execution_user_id.id
-                        if agent.execution_user_id
-                        else (request.env.ref('base.user_admin', raise_if_not_found=False) or request.env.user).id
-                    ),
+                    'owner_id': agent._get_approver().id,
                     'assigned_agent_ids': [(6, 0, assigned.ids)],
                     'current_agent_id': agent.id,
                     'state': 'in_progress',
@@ -532,7 +592,7 @@ class OddoMcpController(http.Controller):
 
             if tool_name == 'mcp_submit_step':
                 task = self._resolve_task(agent, args)
-                if task.state in ('done', 'cancelled'):
+                if task.state in ('pending_approval', 'approved', 'rejected', 'done', 'cancelled'):
                     raise ValueError(f'Task {task.code} is already {task.state}.')
                 if task.current_round >= task.max_rounds:
                     raise ValueError(
@@ -540,10 +600,10 @@ class OddoMcpController(http.Controller):
                         'Request human approval or ask a manager to raise max_rounds.'
                     )
 
-                handoff_agent = request.env['oddo.mcp.agent'].sudo().browse()
+                handoff_agent = agent.env['oddo.mcp.agent'].browse()
                 if args.get('handoff_to'):
                     handoff_slug = str(args['handoff_to']).strip().lower()
-                    handoff_agent = request.env['oddo.mcp.agent'].sudo().search([
+                    handoff_agent = agent.env['oddo.mcp.agent'].search([
                         ('slug', '=', handoff_slug),
                         ('active', '=', True),
                         ('company_id', '=', agent.company_id.id),
@@ -553,7 +613,7 @@ class OddoMcpController(http.Controller):
 
                 step_type = str(args.get('step_type') or 'analysis')
                 structured = args.get('structured_output') or {}
-                step = request.env['oddo.mcp.step'].sudo().create({
+                step = agent.env['oddo.mcp.step'].create({
                     'task_id': task.id,
                     'round_number': task.current_round + 1,
                     'agent_id': agent.id,
@@ -608,6 +668,8 @@ class OddoMcpController(http.Controller):
 
             if tool_name == 'mcp_request_approval':
                 task = self._resolve_task(agent, args)
+                if task.state in ('pending_approval', 'approved', 'rejected', 'done', 'cancelled'):
+                    raise ValueError(f'Task {task.code} is already {task.state}.')
                 final_summary = str(args['final_summary']).strip()
                 note = str(args.get('note') or '').strip()
                 task.write({'final_summary': final_summary})
@@ -636,13 +698,13 @@ class OddoMcpController(http.Controller):
 
             task_id = False
             if args.get('task_code'):
-                task = request.env['oddo.mcp.task'].sudo().search([
+                task = agent.env['oddo.mcp.task'].search([
                     ('code', '=', str(args['task_code']).strip()),
                     ('company_id', '=', agent.company_id.id),
                 ], limit=1)
                 task_id = task.id if task else False
 
-            proposal = request.env['oddo.mcp.proposal'].sudo().create({
+            proposal = agent.env['oddo.mcp.proposal'].create({
                 'name': str(args['name']).strip(),
                 'task_id': task_id,
                 'agent_id': agent.id,
@@ -654,14 +716,7 @@ class OddoMcpController(http.Controller):
                 'reason': str(args.get('reason') or '').strip(),
                 'state': 'pending',
             })
-            approver = (
-                proposal.task_id.owner_id
-                if proposal.task_id and proposal.task_id.owner_id
-                else (
-                    agent.execution_user_id
-                    or request.env.ref('base.user_admin', raise_if_not_found=False)
-                )
-            )
+            approver = agent._get_approver()
             if approver:
                 proposal.activity_schedule(
                     'mail.mail_activity_data_todo',

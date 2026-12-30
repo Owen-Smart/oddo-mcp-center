@@ -81,6 +81,7 @@
                             <group>
                                 <group string="Capability Switches">
                                     <field name="execution_user_id"/>
+                                    <field name="approver_id"/>
                                     <field name="allow_erp_read"/>
                                     <field name="allow_collaboration"/>
                                     <field name="allow_write_proposals"/>
@@ -92,7 +93,7 @@
                                     <field name="allowed_origins" placeholder="Leave empty or https://app.example.com"/>
                                 </group>
                             </group>
-                            <separator string="Allowed ERP Models (Whitelist)"/>
+                            <separator string="Allowed ERP Models (Whitelist)" groups="oddo_mcp_center.group_oddo_mcp_manager"/>
                             <field name="allowed_model_ids" widget="many2many_tags" options="{'no_create': True}"/>
                         </page>
 

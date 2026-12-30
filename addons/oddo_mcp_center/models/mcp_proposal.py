@@ -1,8 +1,17 @@
 # -*- coding: utf-8 -*-
 import json
 
+import psycopg2
+
 from odoo import _, api, fields, models
-from odoo.exceptions import UserError, ValidationError
+from odoo.exceptions import AccessError, UserError, ValidationError
+
+
+# What the human reviews must be exactly what gets executed.
+PROTECTED_FIELDS = {
+    'agent_id', 'company_id', 'target_model', 'operation', 'target_res_id', 'values_json',
+    'state', 'approver_id', 'approved_at', 'execution_result',
+}
 
 
 class OddoMcpProposal(models.Model):
@@ -78,74 +87,79 @@ class OddoMcpProposal(models.Model):
             except json.JSONDecodeError as exc:
                 raise ValidationError(_('Invalid JSON in Proposed Field Values: %s') % exc)
 
+    def write(self, vals):
+        if not self.env.su and PROTECTED_FIELDS.intersection(vals):
+            raise UserError(_('Proposal content and status can only change through Approve or Reject.'))
+        return super().write(vals)
+
+    def _check_reviewer(self):
+        # Buttons are hidden in the view, but methods stay callable over RPC.
+        if not self.env.user.has_group('oddo_mcp_center.group_oddo_mcp_manager'):
+            raise AccessError(_('Only MCP Center Managers can review AI write proposals.'))
+        self.check_access('write')
+
+    def _execute_values(self):
+        """Apply the proposal with the rights of the agent's execution user (never sudo)."""
+        self.ensure_one()
+        agent = self.sudo().agent_id
+        if not agent.active or not agent.allow_write_proposals:
+            raise UserError(_('Write proposals are disabled for agent "%s".') % agent.name)
+        user = agent.execution_user_id
+        if not user or not user.active:
+            raise UserError(_('Agent "%s" does not have an active Execution Odoo User.') % agent.name)
+        if self.target_model not in agent.get_allowed_model_names() or self.target_model not in self.env:
+            raise UserError(
+                _('Model "%s" is not in the Allowed ERP Models whitelist for agent "%s".')
+                % (self.target_model, agent.name)
+            )
+        exec_env = self.env(user=user.id, su=False, context={
+            'lang': user.lang,
+            'tz': user.tz,
+            'allowed_company_ids': [agent.company_id.id],
+        })
+        target = exec_env[self.target_model]
+        vals = json.loads(self.values_json or '{}')
+        if self.operation == 'create':
+            record = target.create(vals)
+            return json.dumps({'created_id': record.id, 'display_name': record.display_name}, ensure_ascii=False)
+        record = target.browse(self.target_res_id).exists() if self.target_res_id else target
+        if not record:
+            raise UserError(_('Record %s(%s) does not exist.') % (self.target_model, self.target_res_id))
+        record.write(vals)
+        return json.dumps({'updated_id': record.id, 'display_name': record.display_name}, ensure_ascii=False)
+
     def action_approve_and_execute(self):
-        """Approve and execute the proposed ERP write strictly under the agent's execution_user_id."""
+        self._check_reviewer()
         for rec in self:
             if rec.state != 'pending':
                 raise UserError(_('Only pending proposals can be approved and executed.'))
-            agent = rec.agent_id
-            if not agent.execution_user_id:
-                raise UserError(
-                    _('Agent "%s" does not have an Execution Odoo User configured. Assign one before executing writes.')
-                    % agent.name
-                )
-            allowed_models = agent.get_allowed_model_names()
-            if rec.target_model not in allowed_models:
-                raise UserError(
-                    _('Model "%s" is not in the Allowed ERP Models whitelist for agent "%s".')
-                    % (rec.target_model, agent.name)
-                )
-            if rec.target_model not in self.env:
-                raise UserError(_('Model "%s" does not exist in this Odoo database.') % rec.target_model)
-
-            vals = json.loads(rec.values_json or '{}')
-            exec_env = self.env(user=agent.execution_user_id.id)
-            target_model = exec_env[rec.target_model]
-
             try:
-                if rec.operation == 'create':
-                    created = target_model.create(vals)
-                    result_text = json.dumps({'created_id': created.id, 'display_name': created.display_name}, ensure_ascii=False)
-                elif rec.operation == 'write':
-                    if not rec.target_res_id:
-                        raise UserError(_('Target Record ID is required for write operations.'))
-                    target_record = target_model.browse(rec.target_res_id)
-                    if not target_record.exists():
-                        raise UserError(_('Record %s(%s) does not exist.') % (rec.target_model, rec.target_res_id))
-                    target_record.write(vals)
-                    result_text = json.dumps({'updated_id': target_record.id, 'display_name': target_record.display_name}, ensure_ascii=False)
-                else:
-                    raise UserError(_('Unsupported operation: %s') % rec.operation)
-
-                rec.write({
-                    'state': 'executed',
-                    'approver_id': self.env.user.id,
-                    'approved_at': fields.Datetime.now(),
-                    'execution_result': result_text,
-                })
-                rec.message_post(
-                    body=_('Proposal approved by %s and executed as user %s. Result: %s')
-                    % (self.env.user.name, agent.execution_user_id.name, result_text)
-                )
-                rec.activity_feedback(['mail.mail_activity_data_todo'])
+                # The savepoint undoes a half-applied write while keeping the "failed" status.
+                with self.env.cr.savepoint():
+                    result_text = rec._execute_values()
+                state = 'executed'
+            except psycopg2.OperationalError:
+                raise  # concurrency error: let Odoo retry the whole request
             except Exception as exc:
-                rec.write({
-                    'state': 'failed',
-                    'approver_id': self.env.user.id,
-                    'approved_at': fields.Datetime.now(),
-                    'execution_result': str(exc),
-                })
-                rec.message_post(body=_('Execution failed after approval: %s') % exc)
-                raise
+                result_text = str(exc)
+                state = 'failed'
+            rec._close_review(state, result_text)
 
     def action_reject(self):
+        self._check_reviewer()
         for rec in self:
             if rec.state != 'pending':
                 raise UserError(_('Only pending proposals can be rejected.'))
-            rec.write({
-                'state': 'rejected',
-                'approver_id': self.env.user.id,
-                'approved_at': fields.Datetime.now(),
-            })
-            rec.message_post(body=_('Proposal rejected by %s.') % self.env.user.name)
-            rec.activity_feedback(['mail.mail_activity_data_todo'])
+            rec._close_review('rejected', '')
+
+    def _close_review(self, state, result_text):
+        self.ensure_one()
+        rec = self.sudo()
+        rec.write({
+            'state': state,
+            'approver_id': self.env.user.id,
+            'approved_at': fields.Datetime.now(),
+            'execution_result': result_text,
+        })
+        rec.message_post(body=_('Reviewed by %s. Status: %s. %s') % (self.env.user.name, state, result_text))
+        rec.activity_feedback(['mail.mail_activity_data_todo'])

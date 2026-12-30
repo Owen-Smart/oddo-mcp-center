@@ -4,7 +4,7 @@
         <field name="name">oddo.mcp.proposal.list</field>
         <field name="model">oddo.mcp.proposal</field>
         <field name="arch" type="xml">
-            <list string="ERP Write Proposals">
+            <list string="ERP Write Proposals" create="0" edit="0" delete="0">
                 <field name="create_date"/>
                 <field name="name"/>
                 <field name="agent_id"/>
@@ -25,18 +25,20 @@
         <field name="name">oddo.mcp.proposal.form</field>
         <field name="model">oddo.mcp.proposal</field>
         <field name="arch" type="xml">
-            <form string="ERP Write Proposal">
+            <form string="ERP Write Proposal" create="0" edit="0" delete="0">
                 <header>
                     <button name="action_approve_and_execute"
                             string="Approve &amp; Execute in Odoo"
                             type="object"
                             class="btn-primary"
+                            groups="oddo_mcp_center.group_oddo_mcp_manager"
                             invisible="state != 'pending'"
                             confirm="Approve this AI proposal and apply the write to Odoo ERP?"/>
                     <button name="action_reject"
                             string="Reject"
                             type="object"
                             class="btn-danger"
+                            groups="oddo_mcp_center.group_oddo_mcp_manager"
                             invisible="state != 'pending'"/>
                     <field name="state" widget="statusbar" statusbar_visible="pending,executed,rejected"/>
                 </header>

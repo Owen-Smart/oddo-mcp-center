@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
-from odoo import fields, models
+from datetime import timedelta
+
+from odoo import api, fields, models
 
 
 class OddoMcpAuditLog(models.Model):
@@ -39,3 +41,14 @@ class OddoMcpAuditLog(models.Model):
     request_params = fields.Text(string='Request Params')
     response_summary = fields.Text(string='Response Summary')
     error_message = fields.Text(string='Error Message')
+
+    @api.autovacuum
+    def _gc_audit_logs(self):
+        """Drop entries older than oddo_mcp_center.audit_retention_days (default 180)."""
+        param = self.env['ir.config_parameter'].sudo().get_param('oddo_mcp_center.audit_retention_days', '180')
+        try:
+            days = max(int(param), 1)
+        except (TypeError, ValueError):
+            days = 180
+        limit_date = fields.Datetime.now() - timedelta(days=days)
+        self.sudo().search([('create_date', '<', limit_date)], limit=10000).unlink()

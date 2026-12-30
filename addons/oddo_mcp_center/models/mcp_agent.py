@@ -10,6 +10,13 @@ from odoo.exceptions import ValidationError
 
 SLUG_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{1,31}$')
 
+# Technical / credential-bearing models that must never be exposed to an AI.
+BLOCKED_MODEL_PREFIXES = ('ir.', 'base.', 'bus.', 'oddo.mcp.', 'res.users', 'res.groups', 'payment.provider', 'payment.token')
+
+
+def is_blocked_model(model_name):
+    return (model_name or '').startswith(BLOCKED_MODEL_PREFIXES)
+
 
 def hash_mcp_token(token):
     """Return SHA-256 hex digest for an MCP API token."""
@@ -101,6 +108,13 @@ class OddoMcpAgent(models.Model):
         tracking=True,
         help='Dedicated Odoo user whose ACLs and Record Rules govern all ERP reads and approved writes. Avoid using Administrator in production.',
     )
+    approver_id = fields.Many2one(
+        'res.users',
+        string='Human Approver',
+        tracking=True,
+        default=lambda self: self.env.ref('base.user_admin', raise_if_not_found=False),
+        help='Person who receives approval to-dos from this AI. Must be an MCP Center Manager.',
+    )
     allow_erp_read = fields.Boolean(
         string='Allow ERP Read Tools',
         default=True,
@@ -125,6 +139,7 @@ class OddoMcpAgent(models.Model):
         'agent_id',
         'model_id',
         string='Allowed ERP Models (Whitelist)',
+        groups='oddo_mcp_center.group_oddo_mcp_manager',
         help='Only models listed here can be queried or proposed for writes by this MCP connection.',
     )
     max_records_per_query = fields.Integer(
@@ -141,6 +156,7 @@ class OddoMcpAgent(models.Model):
         string='Monthly Budget (USD)',
         default=50.0,
         tracking=True,
+        help='Informational only: spend is self-reported by the AI clients and is not enforced.',
     )
     allowed_origins = fields.Char(
         string='Allowed CORS Origins',
@@ -169,6 +185,30 @@ class OddoMcpAgent(models.Model):
                 raise ValidationError(
                     _('Endpoint Slug must be 2–32 lowercase characters matching [a-z0-9_-] and start with a letter or digit.')
                 )
+
+    @api.constrains('allowed_model_ids')
+    def _check_allowed_models(self):
+        for rec in self.sudo():
+            blocked = [m for m in rec.allowed_model_ids.mapped('model') if is_blocked_model(m)]
+            if blocked:
+                raise ValidationError(_('These technical models cannot be exposed to an AI: %s') % ', '.join(blocked))
+
+    @api.constrains('execution_user_id', 'company_id')
+    def _check_execution_user(self):
+        for rec in self.sudo():
+            user = rec.execution_user_id
+            if not user:
+                continue
+            if user._is_superuser() or user.has_group('base.group_system') or user.has_group('base.group_erp_manager'):
+                raise ValidationError(_('The Execution Odoo User must not be an administrator. Use a dedicated least-privilege user.'))
+            if rec.company_id not in user.company_ids:
+                raise ValidationError(_('The Execution Odoo User must have access to the company of the MCP connection.'))
+
+    @api.constrains('approver_id')
+    def _check_approver(self):
+        for rec in self.sudo():
+            if rec.approver_id and not rec.approver_id.has_group('oddo_mcp_center.group_oddo_mcp_manager'):
+                raise ValidationError(_('The Human Approver must be an MCP Center Manager.'))
 
     @api.constrains('max_records_per_query', 'rate_limit_per_minute')
     def _check_limits(self):
@@ -278,7 +318,15 @@ class OddoMcpAgent(models.Model):
 
     def get_allowed_model_names(self):
         self.ensure_one()
-        return set(self.allowed_model_ids.mapped('model'))
+        return {m for m in self.sudo().allowed_model_ids.mapped('model') if not is_blocked_model(m)}
+
+    def _get_approver(self):
+        """Human who reviews this AI's requests; falls back to the main administrator."""
+        self.ensure_one()
+        user = self.sudo().approver_id
+        if user and user.active and user.has_group('oddo_mcp_center.group_oddo_mcp_manager'):
+            return user
+        return self.env.ref('base.user_admin').sudo()
 
     def is_origin_allowed(self, origin):
         self.ensure_one()

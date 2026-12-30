@@ -101,6 +101,25 @@ def validate_odoo_domain(domain):
     return normalized
 
 
+def validate_field_path(path, model_name, fields_lookup, allowed_models):
+    """Reject dotted paths that reach into models outside the whitelist.
+
+    fields_lookup(model) returns {field_name: comodel_name_or_None}.
+    """
+    parts = str(path).split('.')
+    current = model_name
+    for index, name in enumerate(parts):
+        model_fields = fields_lookup(current)
+        if name not in model_fields:
+            raise ValueError(f'Unknown field "{name}" on model "{current}".')
+        if index == len(parts) - 1:
+            return
+        comodel = model_fields[name]
+        if not comodel or comodel not in allowed_models:
+            raise PermissionError(f'Field path "{path}" reaches a model that is not whitelisted.')
+        current = comodel
+
+
 def build_tool_definitions(allow_erp_read=True, allow_collaboration=True, allow_write_proposals=True):
     """Return MCP tool definitions enabled for a given agent profile."""
     tools = []
