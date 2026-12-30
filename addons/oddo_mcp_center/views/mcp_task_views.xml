@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_oddo_mcp_task_list" model="ir.ui.view">
+        <field name="name">oddo.mcp.task.list</field>
+        <field name="model">oddo.mcp.task</field>
+        <field name="arch" type="xml">
+            <list string="Collaboration Tasks">
+                <field name="code"/>
+                <field name="name"/>
+                <field name="trigger_type"/>
+                <field name="current_agent_id"/>
+                <field name="assigned_agent_ids" widget="many2many_tags"/>
+                <field name="current_round"/>
+                <field name="max_rounds"/>
+                <field name="total_cost_usd"/>
+                <field name="state" widget="badge"
+                       decoration-info="state in ('in_progress', 'waiting_review')"
+                       decoration-warning="state in ('pending_approval', 'disputed')"
+                       decoration-success="state in ('approved', 'done')"
+                       decoration-danger="state in ('rejected', 'cancelled')"/>
+                <field name="create_date"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_oddo_mcp_task_form" model="ir.ui.view">
+        <field name="name">oddo.mcp.task.form</field>
+        <field name="model">oddo.mcp.task</field>
+        <field name="arch" type="xml">
+            <form string="Collaboration Task">
+                <header>
+                    <button name="action_start" string="Start Collaboration" type="object"
+                            class="btn-primary" invisible="state != 'draft'"/>
+                    <button name="action_approve" string="Approve" type="object"
+                            class="btn-success" invisible="state not in ('pending_approval', 'waiting_review', 'disputed', 'in_progress')"/>
+                    <button name="action_reject" string="Reject" type="object"
+                            class="btn-danger" invisible="state not in ('pending_approval', 'waiting_review', 'disputed', 'in_progress')"/>
+                    <button name="action_mark_done" string="Mark Done" type="object"
+                            class="btn-primary" invisible="state != 'approved'"/>
+                    <button name="action_reset_draft" string="Reset to Draft" type="object"
+                            invisible="state not in ('rejected', 'cancelled')"/>
+                    <button name="action_cancel" string="Cancel" type="object"
+                            invisible="state in ('done', 'cancelled')"/>
+                    <field name="state" widget="statusbar"
+                           statusbar_visible="draft,in_progress,waiting_review,pending_approval,approved,done"/>
+                </header>
+                <sheet>
+                    <div class="oe_title">
+                        <h2><field name="code" readonly="1"/></h2>
+                        <h1><field name="name" placeholder="e.g. 大洋塑膠 APC 商業推動策略與客戶簡報"/></h1>
+                    </div>
+                    <group>
+                        <group string="Orchestration">
+                            <field name="trigger_type"/>
+                            <field name="owner_id"/>
+                            <field name="assigned_agent_ids" widget="many2many_tags"/>
+                            <field name="current_agent_id"/>
+                            <field name="reviewer_agent_id"/>
+                        </group>
+                        <group string="Guardrails &amp; Source">
+                            <field name="source_model" placeholder="e.g. project.project"/>
+                            <field name="source_res_id"/>
+                            <field name="current_round"/>
+                            <field name="max_rounds"/>
+                            <field name="total_tokens"/>
+                            <field name="total_cost_usd"/>
+                            <field name="company_id" groups="base.group_multi_company"/>
+                        </group>
+                    </group>
+
+                    <notebook>
+                        <page string="Brief &amp; Deliverable" name="brief">
+                            <separator string="Objective &amp; Prompt Brief"/>
+                            <field name="brief" placeholder="Describe the task goal, target audience, and required deliverables..."/>
+                            <separator string="Final Consolidated Summary"/>
+                            <field name="final_summary" placeholder="Consolidated result submitted by AI agents for approval..."/>
+                            <separator string="Human Approval Note"/>
+                            <field name="approval_note"/>
+                        </page>
+
+                        <page string="Collaboration Steps" name="steps">
+                            <field name="step_ids">
+                                <list string="Steps">
+                                    <field name="round_number"/>
+                                    <field name="agent_id"/>
+                                    <field name="step_type" widget="badge"/>
+                                    <field name="summary"/>
+                                    <field name="handoff_to_agent_id"/>
+                                    <field name="input_tokens"/>
+                                    <field name="output_tokens"/>
+                                    <field name="estimated_cost_usd"/>
+                                    <field name="create_date"/>
+                                </list>
+                                <form string="Collaboration Step">
+                                    <group>
+                                        <group>
+                                            <field name="round_number"/>
+                                            <field name="agent_id"/>
+                                            <field name="step_type"/>
+                                            <field name="handoff_to_agent_id"/>
+                                        </group>
+                                        <group>
+                                            <field name="input_tokens"/>
+                                            <field name="output_tokens"/>
+                                            <field name="estimated_cost_usd"/>
+                                        </group>
+                                    </group>
+                                    <separator string="Summary"/>
+                                    <field name="summary"/>
+                                    <separator string="Detailed Content"/>
+                                    <field name="content"/>
+                                    <separator string="Structured Output (JSON)"/>
+                                    <field name="structured_output_json"/>
+                                </form>
+                            </field>
+                        </page>
+
+                        <page string="Shared Context (JSON)" name="shared_context">
+                            <field name="shared_context_json"/>
+                        </page>
+
+                        <page string="ERP Write Proposals" name="proposals">
+                            <field name="proposal_ids">
+                                <list string="Write Proposals">
+                                    <field name="name"/>
+                                    <field name="agent_id"/>
+                                    <field name="target_model"/>
+                                    <field name="operation"/>
+                                    <field name="target_res_id"/>
+                                    <field name="state" widget="badge"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+                <chatter/>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_oddo_mcp_task_search" model="ir.ui.view">
+        <field name="name">oddo.mcp.task.search</field>
+        <field name="model">oddo.mcp.task</field>
+        <field name="arch" type="xml">
+            <search string="Search Collaboration Tasks">
+                <field name="code"/>
+                <field name="name"/>
+                <field name="current_agent_id"/>
+                <filter string="Pending Approval" name="pending_approval" domain="[('state', '=', 'pending_approval')]"/>
+                <filter string="Disputed" name="disputed" domain="[('state', '=', 'disputed')]"/>
+                <filter string="In Progress" name="in_progress" domain="[('state', 'in', ('in_progress', 'waiting_review'))]"/>
+            </search>
+        </field>
+    </record>
+
+    <record id="action_oddo_mcp_task" model="ir.actions.act_window">
+        <field name="name">Collaboration Tasks</field>
+        <field name="res_model">oddo.mcp.task</field>
+        <field name="view_mode">list,form</field>
+    </record>
+</odoo>

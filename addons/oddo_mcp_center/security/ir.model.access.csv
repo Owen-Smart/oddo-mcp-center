@@ -1,0 +1,11 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_oddo_mcp_agent_user,oddo.mcp.agent.user,model_oddo_mcp_agent,group_oddo_mcp_user,1,0,0,0
+access_oddo_mcp_agent_manager,oddo.mcp.agent.manager,model_oddo_mcp_agent,group_oddo_mcp_manager,1,1,1,1
+access_oddo_mcp_task_user,oddo.mcp.task.user,model_oddo_mcp_task,group_oddo_mcp_user,1,1,1,0
+access_oddo_mcp_task_manager,oddo.mcp.task.manager,model_oddo_mcp_task,group_oddo_mcp_manager,1,1,1,1
+access_oddo_mcp_step_user,oddo.mcp.step.user,model_oddo_mcp_step,group_oddo_mcp_user,1,1,1,0
+access_oddo_mcp_step_manager,oddo.mcp.step.manager,model_oddo_mcp_step,group_oddo_mcp_manager,1,1,1,1
+access_oddo_mcp_proposal_user,oddo.mcp.proposal.user,model_oddo_mcp_proposal,group_oddo_mcp_user,1,1,1,0
+access_oddo_mcp_proposal_manager,oddo.mcp.proposal.manager,model_oddo_mcp_proposal,group_oddo_mcp_manager,1,1,1,1
+access_oddo_mcp_audit_log_user,oddo.mcp.audit.log.user,model_oddo_mcp_audit_log,group_oddo_mcp_user,1,0,0,0
+access_oddo_mcp_audit_log_manager,oddo.mcp.audit.log.manager,model_oddo_mcp_audit_log,group_oddo_mcp_manager,1,0,0,1

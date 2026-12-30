@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_oddo_mcp_agent_list" model="ir.ui.view">
+        <field name="name">oddo.mcp.agent.list</field>
+        <field name="model">oddo.mcp.agent</field>
+        <field name="arch" type="xml">
+            <list string="MCP Connections">
+                <field name="sequence" widget="handle"/>
+                <field name="name"/>
+                <field name="provider" widget="badge"/>
+                <field name="slug"/>
+                <field name="endpoint_url"/>
+                <field name="execution_user_id"/>
+                <field name="allow_erp_read"/>
+                <field name="allow_write_proposals"/>
+                <field name="total_calls"/>
+                <field name="last_connected_at"/>
+                <field name="active" widget="boolean_toggle"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_oddo_mcp_agent_form" model="ir.ui.view">
+        <field name="name">oddo.mcp.agent.form</field>
+        <field name="model">oddo.mcp.agent</field>
+        <field name="arch" type="xml">
+            <form string="MCP Connection">
+                <header>
+                    <button name="action_rotate_token"
+                            string="Rotate Bearer Token"
+                            type="object"
+                            class="btn-primary"
+                            groups="oddo_mcp_center.group_oddo_mcp_manager"
+                            confirm="Rotating the token will immediately disconnect clients using the old token. Continue?"/>
+                </header>
+                <sheet>
+                    <div class="alert alert-warning" role="alert" invisible="not is_admin_user_warning">
+                        <strong>Security Warning:</strong> The selected Execution Odoo User has Administrator/System rights.
+                        For production ERP safety, assign a dedicated least-privilege technical user instead.
+                    </div>
+                    <div class="alert alert-info" role="alert" invisible="execution_user_id or not allow_erp_read">
+                        <strong>Setup Required for ERP Reads:</strong> Assign an <em>Execution Odoo User</em> and select
+                        <em>Allowed ERP Models</em> below before this AI can run <code>odoo_search_read</code>.
+                        Multi-AI collaboration tools work immediately.
+                    </div>
+
+                    <div class="oe_title">
+                        <h1>
+                            <field name="name" placeholder="e.g. Gemini MCP Connection"/>
+                        </h1>
+                    </div>
+
+                    <group>
+                        <group string="Connection Identity">
+                            <field name="provider"/>
+                            <field name="slug" placeholder="gemini / claude / gpt"/>
+                            <field name="model_hint" placeholder="e.g. gemini-2.5-pro"/>
+                            <field name="company_id" groups="base.group_multi_company"/>
+                            <field name="active"/>
+                        </group>
+                        <group string="Endpoint &amp; Telemetry">
+                            <field name="endpoint_url" widget="CopyClipboardChar" readonly="1"/>
+                            <field name="token_prefix" readonly="1"/>
+                            <field name="last_connected_at"/>
+                            <field name="total_calls"/>
+                            <field name="total_spend_usd"/>
+                            <field name="is_admin_user_warning" invisible="1"/>
+                        </group>
+                    </group>
+
+                    <notebook>
+                        <page string="Client Config (Copy to Gemini / Claude / GPT)" name="client_config" groups="oddo_mcp_center.group_oddo_mcp_manager">
+                            <group>
+                                <field name="api_token" widget="CopyClipboardChar" readonly="1"/>
+                            </group>
+                            <separator string="MCP Client JSON Configuration (Streamable HTTP)"/>
+                            <field name="client_config_json" widget="CopyClipboardText" readonly="1"/>
+                        </page>
+
+                        <page string="Permissions &amp; Governance" name="permissions">
+                            <group>
+                                <group string="Capability Switches">
+                                    <field name="execution_user_id"/>
+                                    <field name="allow_erp_read"/>
+                                    <field name="allow_collaboration"/>
+                                    <field name="allow_write_proposals"/>
+                                </group>
+                                <group string="Rate &amp; Budget Guardrails">
+                                    <field name="max_records_per_query"/>
+                                    <field name="rate_limit_per_minute"/>
+                                    <field name="monthly_budget_usd"/>
+                                    <field name="allowed_origins" placeholder="Leave empty or https://app.example.com"/>
+                                </group>
+                            </group>
+                            <separator string="Allowed ERP Models (Whitelist)"/>
+                            <field name="allowed_model_ids" widget="many2many_tags" options="{'no_create': True}"/>
+                        </page>
+
+                        <page string="Role &amp; Capabilities" name="role">
+                            <field name="role_description" placeholder="Describe this AI's role in multi-AI collaboration..."/>
+                        </page>
+                    </notebook>
+                </sheet>
+                <chatter/>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_oddo_mcp_agent" model="ir.actions.act_window">
+        <field name="name">MCP Connections</field>
+        <field name="res_model">oddo.mcp.agent</field>
+        <field name="view_mode">list,form</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">
+                Configure MCP Connections for Gemini, Claude, and GPT
+            </p>
+            <p>
+                Each connection exposes a dedicated Streamable HTTP endpoint under <code>/mcp/v1/&lt;slug&gt;</code>
+                with independent API keys, allowed Odoo models, and audit logging.
+            </p>
+        </field>
+    </record>
+</odoo>

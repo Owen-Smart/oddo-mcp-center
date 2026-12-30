@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_oddo_mcp_proposal_list" model="ir.ui.view">
+        <field name="name">oddo.mcp.proposal.list</field>
+        <field name="model">oddo.mcp.proposal</field>
+        <field name="arch" type="xml">
+            <list string="ERP Write Proposals">
+                <field name="create_date"/>
+                <field name="name"/>
+                <field name="agent_id"/>
+                <field name="task_id"/>
+                <field name="target_model"/>
+                <field name="operation" widget="badge"/>
+                <field name="target_res_id"/>
+                <field name="state" widget="badge"
+                       decoration-warning="state == 'pending'"
+                       decoration-success="state == 'executed'"
+                       decoration-danger="state in ('rejected', 'failed')"/>
+                <field name="approver_id"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_oddo_mcp_proposal_form" model="ir.ui.view">
+        <field name="name">oddo.mcp.proposal.form</field>
+        <field name="model">oddo.mcp.proposal</field>
+        <field name="arch" type="xml">
+            <form string="ERP Write Proposal">
+                <header>
+                    <button name="action_approve_and_execute"
+                            string="Approve &amp; Execute in Odoo"
+                            type="object"
+                            class="btn-primary"
+                            invisible="state != 'pending'"
+                            confirm="Approve this AI proposal and apply the write to Odoo ERP?"/>
+                    <button name="action_reject"
+                            string="Reject"
+                            type="object"
+                            class="btn-danger"
+                            invisible="state != 'pending'"/>
+                    <field name="state" widget="statusbar" statusbar_visible="pending,executed,rejected"/>
+                </header>
+                <sheet>
+                    <div class="oe_title">
+                        <h1><field name="name"/></h1>
+                    </div>
+                    <group>
+                        <group>
+                            <field name="agent_id"/>
+                            <field name="task_id"/>
+                            <field name="target_model"/>
+                            <field name="operation"/>
+                            <field name="target_res_id" invisible="operation != 'write'"/>
+                        </group>
+                        <group>
+                            <field name="approver_id"/>
+                            <field name="approved_at"/>
+                            <field name="company_id" groups="base.group_multi_company"/>
+                        </group>
+                    </group>
+                    <separator string="AI Justification"/>
+                    <field name="reason"/>
+                    <separator string="Proposed Field Values (JSON)"/>
+                    <field name="values_json"/>
+                    <separator string="Execution Result"/>
+                    <field name="execution_result"/>
+                </sheet>
+                <chatter/>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_oddo_mcp_proposal" model="ir.actions.act_window">
+        <field name="name">Human Approval Queue</field>
+        <field name="res_model">oddo.mcp.proposal</field>
+        <field name="view_mode">list,form</field>
+    </record>
+</odoo>

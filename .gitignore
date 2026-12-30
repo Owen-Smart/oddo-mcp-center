@@ -1,0 +1,26 @@
+# Build output (rebuild from addons/)
+dist/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Local secrets and client configs
+.env
+.env.*
+*.local.json
+mcp.json
+*.pem
+*.key
+
+# Database backups
+*.dump
+*.sql
+*.sql.gz
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

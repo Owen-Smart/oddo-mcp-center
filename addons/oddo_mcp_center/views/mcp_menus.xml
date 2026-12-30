@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <menuitem id="menu_oddo_mcp_root"
+              name="MCP Center"
+              sequence="85"
+              groups="oddo_mcp_center.group_oddo_mcp_user"/>
+
+    <menuitem id="menu_oddo_mcp_tasks"
+              name="Collaboration Tasks"
+              parent="menu_oddo_mcp_root"
+              action="action_oddo_mcp_task"
+              sequence="10"/>
+
+    <menuitem id="menu_oddo_mcp_proposals"
+              name="Human Approval Queue"
+              parent="menu_oddo_mcp_root"
+              action="action_oddo_mcp_proposal"
+              sequence="20"/>
+
+    <menuitem id="menu_oddo_mcp_agents"
+              name="MCP Connections (Gemini / Claude / GPT)"
+              parent="menu_oddo_mcp_root"
+              action="action_oddo_mcp_agent"
+              sequence="30"/>
+
+    <menuitem id="menu_oddo_mcp_audit"
+              name="Audit Logs"
+              parent="menu_oddo_mcp_root"
+              action="action_oddo_mcp_audit_log"
+              sequence="40"/>
+</odoo>
